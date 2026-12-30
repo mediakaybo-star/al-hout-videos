@@ -1,0 +1,77 @@
+name: Build AL-HOUT AI Reel
+
+on:
+  repository_dispatch:
+    types: [build_al_hout_reel]
+
+permissions:
+  contents: write
+
+jobs:
+  render-and-notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and edge-tts
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          pip install edge-tts
+
+      - name: Build 9:16 AL-HOUT Reel
+        env:
+          RUN_ID: ${{ github.event.client_payload.run_id }}
+          VIDEO_URL: ${{ github.event.client_payload.video_url }}
+          VOICE_SCRIPT: ${{ github.event.client_payload.voiceover_script }}
+        run: |
+          mkdir -p out
+          python build_al_hout_reel.py \
+            --video-url "$VIDEO_URL" \
+            --script "$VOICE_SCRIPT" \
+            --logo "assets/al_hout_logo.png" \
+            --music "assets/calm_corporate.mp3" \
+            --out "out/${RUN_ID}.mp4"
+
+      - name: Upload MP4 to GitHub Release (Free Public Direct URL)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.client_payload.run_id }}
+        run: |
+          gh release create "$RUN_ID" "out/${RUN_ID}.mp4" \
+            --title "AL-HOUT Reel $RUN_ID" \
+            --notes "Automated AL-HOUT AI Marketing Reel"
+
+      - name: Send Public Video URL back to n8n Webhook
+        env:
+          RUN_ID: ${{ github.event.client_payload.run_id }}
+          REPO: ${{ github.repository }}
+          CALLBACK_URL: ${{ github.event.client_payload.n8n_callback_url }}
+          PAYLOAD_JSON: ${{ toJson(github.event.client_payload) }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, urllib.request
+
+          payload = json.loads(os.environ["PAYLOAD_JSON"])
+          run_id = os.environ["RUN_ID"]
+          repo = os.environ["REPO"]
+          callback_url = os.environ["CALLBACK_URL"]
+
+          payload["public_video_url"] = f"https://github.com/{repo}/releases/download/{run_id}/{run_id}.mp4"
+
+          data = json.dumps(payload).encode("utf-8")
+          req = urllib.request.Request(
+              callback_url,
+              data=data,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print("n8n Webhook Status:", resp.status)
+          EOF
